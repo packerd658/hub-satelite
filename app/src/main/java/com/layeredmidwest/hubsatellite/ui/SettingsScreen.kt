@@ -62,6 +62,19 @@ fun SettingsScreen(initial: Settings, onSave: (Settings) -> Unit, onCancel: () -
         Field("Assist pipeline ID (blank = preferred)", s.pipelineId) { s = s.copy(pipelineId = it) }
         Field("Weather entity", s.weatherEntity) { s = s.copy(weatherEntity = it) }
 
+        Section("Voice")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(selected = !s.useEspHome, onClick = { s = s.copy(voiceMode = "direct") }, label = { Text("Direct (websocket)") })
+            FilterChip(selected = s.useEspHome, onClick = { s = s.copy(voiceMode = "esphome") }, label = { Text("ESPHome satellite") })
+        }
+        Text(
+            if (s.useEspHome)
+                "HA adds the hub as an ESPHome device (Settings → Devices → Add integration → ESPHome, this phone's IP, port 6053). " +
+                    "Enables announcements and HA-started conversations. The pipeline and wake word are then chosen on the device page in HA."
+            else "The hub runs Assist over the HA websocket using the pipeline below.",
+            color = HubColors.TextDim, fontSize = 14.sp,
+        )
+
         Section("Wake word")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Settings.WAKE_WORDS.forEach { (id, label) ->

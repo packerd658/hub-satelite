@@ -51,6 +51,8 @@ data class HubState(
     val froggy: String? = null,
     val wakeWordLabel: String = "",
     val micReady: Boolean = false,
+    /** ESPHome mode: how HA can reach the hub, shown until HA connects. Null once connected or in direct mode. */
+    val espHint: String? = null,
 )
 
 class HubViewModel(app: Application) : AndroidViewModel(app) {
@@ -61,6 +63,9 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     private val main = Handler(Looper.getMainLooper())
     private var ha: HaClient? = null
+    private var esp: EspHomeServer? = null
+    /** Whichever connection runs Assist pipelines in the current voice mode. */
+    private val voice: VoiceLink? get() = if (_state.value.settings.useEspHome) esp else ha
     private var detector: WakeWordDetector? = null
     private val detectorLock = Any()
     @Volatile private var resetDetector = false
@@ -105,27 +110,16 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         bgJobs.clear()
         _state.update { it.copy(settings = s, connected = false, connectionError = null, photos = emptyList(), photoError = null, froggy = null, weather = null) }
 
-        viewModelScope.launch(Dispatchers.Default) {
-            synchronized(detectorLock) {
-                detector?.close()
-                detector = null
-            }
-            try {
-                val d = WakeWordDetector(getApplication(), s.wakeWord)
-                synchronized(detectorLock) { detector = d }
-                _state.update { it.copy(wakeWordLabel = Settings.WAKE_WORDS[d.modelName] ?: d.modelName) }
-            } catch (e: Exception) {
-                Log.e("Hub", "wake word load failed", e)
-                _state.update { it.copy(wakeWordLabel = "Wake word unavailable") }
-            }
-        }
+        loadDetector(s.wakeWord)
+        applyVoiceMode(s)
 
         if (!s.isConfigured) return
+
         ha = HaClient(
             s,
             onConnection = { ok, err ->
                 _state.update { it.copy(connected = ok, connectionError = err) }
-                if (!ok) main.post {
+                if (!ok && !s.useEspHome) main.post {
                     if (phase != Phase.IDLE && phase != Phase.RESPONDING) {
                         continueConversation = false
                         showError("Lost connection to Home Assistant")
@@ -171,6 +165,114 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 delay(if (ok) 30 * 60_000L else 60_000L)
             }
         }
+    }
+
+    private fun loadDetector(wakeWord: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            synchronized(detectorLock) {
+                detector?.close()
+                detector = null
+            }
+            try {
+                val d = WakeWordDetector(getApplication(), wakeWord)
+                synchronized(detectorLock) { detector = d }
+                _state.update { it.copy(wakeWordLabel = Settings.WAKE_WORDS[d.modelName] ?: d.modelName) }
+            } catch (e: Exception) {
+                Log.e("Hub", "wake word load failed", e)
+                _state.update { it.copy(wakeWordLabel = "Wake word unavailable") }
+            }
+        }
+    }
+
+    // ---------------- ESPHome satellite mode ----------------
+
+    /** Starts or stops the ESPHome API server. It keeps running across other settings changes so HA stays connected. */
+    private fun applyVoiceMode(s: Settings) {
+        if (!s.useEspHome) {
+            esp?.stop(); esp = null
+            _state.update { it.copy(espHint = null) }
+            return
+        }
+        if (esp != null) return
+        val mac = store.deviceMac()
+        val name = "hub-satellite-" + mac.replace(":", "").takeLast(6).lowercase()
+        esp = EspHomeServer(
+            getApplication(),
+            EspHomeServer.Identity(name, "Hub Satellite", mac) { _state.value.settings.wakeWord },
+            object : EspHomeServer.Listener {
+                override fun onReadyChanged(ready: Boolean) {
+                    _state.update { it.copy(espHint = if (ready) null else espHint()) }
+                }
+                override fun onPipelineEvent(runId: Int, type: String, data: JSONObject) {
+                    main.post { this@HubViewModel.onPipelineEvent(runId, type, data) }
+                }
+                override fun onAnnounce(mediaId: String, text: String, preannounceId: String, startConversation: Boolean) {
+                    main.post { announce(mediaId, text, preannounceId, startConversation) }
+                }
+                override fun onSetWakeWord(id: String) {
+                    main.post { setWakeWord(id) }
+                }
+            },
+        ).also { it.start() }
+        _state.update { it.copy(espHint = espHint()) }
+    }
+
+    private fun espHint(): String {
+        val ips = try {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<java.net.Inet4Address>()
+                .map { it.hostAddress.orEmpty() }
+        } catch (e: Exception) { emptyList() }
+        val where = ips.joinToString(" or ").ifEmpty { "this phone's IP" }
+        return "Add in HA → ESPHome: $where, port ${EspHomeServer.PORT}"
+    }
+
+    /** HA changed the wake word from its device page. */
+    private fun setWakeWord(id: String) {
+        if (id !in Settings.WAKE_WORDS || id == _state.value.settings.wakeWord) return
+        val s = _state.value.settings.copy(wakeWord = id)
+        store.save(s)
+        _state.update { it.copy(settings = s) }
+        loadDetector(id)
+    }
+
+    /** HA announcement (assist_satellite.announce / start_conversation). */
+    private fun announce(mediaId: String, text: String, preannounceId: String, startConversation: Boolean) {
+        if (phase == Phase.LISTENING || phase == Phase.THINKING) voice?.abort()
+        listenTimeout?.let { main.removeCallbacks(it) }
+        main.removeCallbacks(watchdog)
+        finishJob?.cancel()
+        synchronized(audioLock) { streaming = false; pending.clear() }
+        runId = -1
+        continueConversation = false
+        conversationId = null
+        phase = Phase.RESPONDING
+        _state.update { it.copy(voice = VoiceState(Phase.RESPONDING, reply = text)) }
+        val urls = listOf(preannounceId, mediaId).filter { it.isNotBlank() }.map(::absoluteUrl)
+        if (urls.isEmpty()) {
+            esp?.announceFinished(true)
+            finish(4000)
+            return
+        }
+        play(urls) { ok ->
+            esp?.announceFinished(ok)
+            continueConversation = ok && startConversation
+            finish(if (continueConversation) 0 else 4000)
+        }
+    }
+
+    /**
+     * HA hands out media URLs built from its own configured URL, which may not be reachable
+     * from the phone (e.g. homeassistant.local). Re-point HA paths at the URL the hub uses.
+     */
+    private fun absoluteUrl(url: String): String {
+        val base = _state.value.settings.baseUrl
+        if (base.isEmpty()) return url
+        if (!url.contains("://")) return base + (if (url.startsWith("/")) url else "/$url")
+        val pathStart = url.indexOf('/', url.indexOf("://") + 3)
+        return if (pathStart > 0 && url.startsWith("/api/", pathStart)) base + url.substring(pathStart) else url
     }
 
     private fun refreshWeather(s: Settings) {
@@ -223,7 +325,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             Phase.LISTENING -> synchronized(audioLock) {
                 val h = handlerId
                 if (h == null) pending.add(chunk)
-                else if (streaming) ha?.sendAudio(h, chunk)
+                else if (streaming) voice?.sendAudio(h, chunk)
             }
             else -> Unit
         }
@@ -235,7 +337,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     fun onTap() {
         when (phase) {
             Phase.IDLE -> startListening(beep = true)
-            Phase.RESPONDING, Phase.THINKING -> { continueConversation = false; finish(0) }
+            Phase.RESPONDING, Phase.THINKING -> { voice?.abort(); continueConversation = false; finish(0) }
             Phase.LISTENING -> stopStreaming()
         }
     }
@@ -243,9 +345,14 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     private fun startListening(beep: Boolean) {
         if (phase != Phase.IDLE) return
         finishJob?.cancel()
-        val client = ha
-        if (client == null || !client.connected) {
-            showError(if (_state.value.settings.isConfigured) "Not connected to Home Assistant" else "Long-press to set up Home Assistant")
+        val settings = _state.value.settings
+        val client = voice
+        if (client == null || !client.ready) {
+            showError(when {
+                settings.useEspHome -> "Home Assistant hasn't connected to this hub yet"
+                settings.isConfigured -> "Not connected to Home Assistant"
+                else -> "Long-press to set up Home Assistant"
+            })
             return
         }
         if (beep) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
@@ -258,19 +365,23 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         continueConversation = false
         phase = Phase.LISTENING
         _state.update { it.copy(voice = VoiceState(Phase.LISTENING)) }
-        runId = client.startPipeline(conversationId)
+        runId = client.startPipeline(conversationId, _state.value.wakeWordLabel.ifBlank { null })
         if (runId < 0) { showError("Couldn't start Assist"); return }
         kickWatchdog()
         // Safety net in case HA never detects the end of speech
         listenTimeout = Runnable { stopStreaming() }.also { main.postDelayed(it, 15_000) }
     }
 
-    private fun stopStreaming() {
+    /**
+     * Stops sending mic audio. [signalEnd] tells HA the audio is over; in ESPHome mode we skip it once
+     * HA has detected the end of speech itself, because there a stop from the device can cancel the run.
+     */
+    private fun stopStreaming(signalEnd: Boolean = true) {
         listenTimeout?.let { main.removeCallbacks(it) }
         synchronized(audioLock) {
             if (!streaming) return
             streaming = false
-            handlerId?.let { ha?.endAudio(it) }
+            if (signalEnd) handlerId?.let { voice?.endAudio(it) }
         }
         if (phase == Phase.LISTENING) setPhase(Phase.THINKING)
     }
@@ -284,14 +395,14 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 if (h < 0) return
                 synchronized(audioLock) {
                     handlerId = h
-                    if (streaming) pending.forEach { ha?.sendAudio(h, it) }
-                    else ha?.endAudio(h)
+                    if (streaming) pending.forEach { voice?.sendAudio(h, it) }
+                    else voice?.endAudio(h)
                     pending.clear()
                 }
             }
-            "stt-vad-end" -> stopStreaming()
+            "stt-vad-end" -> stopStreaming(signalEnd = !_state.value.settings.useEspHome)
             "stt-end" -> {
-                stopStreaming()
+                stopStreaming(signalEnd = !_state.value.settings.useEspHome)
                 val text = data.optJSONObject("stt_output")?.optString("text").orEmpty()
                 _state.update { it.copy(voice = it.voice.copy(phase = Phase.THINKING, heard = text)) }
                 phase = Phase.THINKING
@@ -301,6 +412,14 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
                 if (delta.isNotEmpty()) {
                     phase = Phase.RESPONDING
                     _state.update { it.copy(voice = it.voice.copy(phase = Phase.RESPONDING, reply = it.voice.reply + delta)) }
+                }
+            }
+            // ESPHome mode: the reply text arrives with TTS start rather than as streamed deltas
+            "tts-start" -> {
+                val text = data.optString("tts_input")
+                if (text.isNotBlank()) {
+                    phase = Phase.RESPONDING
+                    _state.update { it.copy(voice = it.voice.copy(phase = Phase.RESPONDING, reply = it.voice.reply.ifBlank { text })) }
                 }
             }
             "intent-end" -> {
@@ -314,7 +433,10 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
             }
             "tts-end" -> {
                 val url = data.optJSONObject("tts_output")?.optString("url").orEmpty()
-                if (url.isNotBlank()) { ttsStarted = true; play(ha!!.absoluteUrl(url)) }
+                if (url.isNotBlank()) {
+                    ttsStarted = true
+                    play(listOf(absoluteUrl(url))) { ok -> finish(if (ok && continueConversation) 0 else 4000) }
+                }
             }
             "run-end" -> if (!ttsStarted) finish(4000)
             "error" -> {
@@ -330,16 +452,22 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun play(url: String) {
+    /** Plays [urls] one after another, then calls [onDone] with false if any failed. */
+    private fun play(urls: List<String>, onDone: (Boolean) -> Unit) {
         player?.release()
+        player = null
+        if (urls.isEmpty()) { ttsPlaying = false; onDone(true); return }
+        ttsPlaying = true // keep the wake word paused while preparing too
         player = MediaPlayer().apply {
             setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            setOnPreparedListener { ttsPlaying = true; it.start() }
-            setOnCompletionListener { ttsPlaying = false; finish(if (continueConversation) 0 else 4000) }
-            setOnErrorListener { _, _, _ -> ttsPlaying = false; finish(4000); true }
-            try { setDataSource(url); prepareAsync() } catch (e: Exception) { finish(4000) }
+            setOnPreparedListener { it.start() }
+            setOnCompletionListener {
+                if (urls.size > 1) play(urls.drop(1), onDone) else { ttsPlaying = false; onDone(true) }
+            }
+            setOnErrorListener { _, _, _ -> ttsPlaying = false; onDone(false); true }
+            try { setDataSource(urls.first()); prepareAsync() } catch (e: Exception) { ttsPlaying = false; onDone(false) }
         }
     }
 
@@ -384,6 +512,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         main.removeCallbacksAndMessages(null)
+        esp?.stop()
         mic.stop()
         ha?.close()
         player?.release()

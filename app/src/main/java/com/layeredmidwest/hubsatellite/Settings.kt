@@ -16,6 +16,7 @@ data class Settings(
     val background: String = "photos",          // "photos" (Immich, else gradient) or "froggy"
     val froggyScene: String = "random",         // fields, hill, mushroom or random
     val froggyPath: String = "/hacsfiles/froggy-weather-card",
+    val voiceMode: String = "direct",           // "direct" (HA websocket) or "esphome" (HA adds the hub as a device)
 ) {
     val isConfigured get() = haUrl.isNotBlank() && haToken.isNotBlank()
     /** Accepts a bare "192.168.1.50" or "homeassistant.local" and assumes http on HA's default port. */
@@ -27,6 +28,7 @@ data class Settings(
         }
     }
     val immichBase get() = immichUrl.trim().trimEnd('/')
+    val useEspHome get() = voiceMode == "esphome"
     val useFroggy get() = background == "froggy" && isConfigured
     /** Where HA serves the froggy-weather-card files (HACS or /local install). */
     val froggyBase get() = froggyPath.trim().trimEnd('/').let { if (it.contains("://")) it else baseUrl + "/" + it.trimStart('/') }
@@ -60,7 +62,18 @@ class SettingsStore(context: Context) {
         background = prefs.getString("background", "photos") ?: "photos",
         froggyScene = prefs.getString("froggyScene", "random") ?: "random",
         froggyPath = prefs.getString("froggyPath", "/hacsfiles/froggy-weather-card") ?: "/hacsfiles/froggy-weather-card",
+        voiceMode = prefs.getString("voiceMode", "direct") ?: "direct",
     )
+
+    /** Stable made-up MAC for the ESPHome device (HA uses it as the device's unique id). */
+    fun deviceMac(): String {
+        prefs.getString("espMac", null)?.let { return it }
+        val b = ByteArray(6).also { java.security.SecureRandom().nextBytes(it) }
+        b[0] = ((b[0].toInt() and 0xFE) or 0x02).toByte() // locally administered, unicast
+        val mac = b.joinToString(":") { "%02X".format(it) }
+        prefs.edit().putString("espMac", mac).apply()
+        return mac
+    }
 
     fun save(s: Settings) {
         prefs.edit()
@@ -77,6 +90,7 @@ class SettingsStore(context: Context) {
             .putString("background", s.background)
             .putString("froggyScene", s.froggyScene)
             .putString("froggyPath", s.froggyPath.trim())
+            .putString("voiceMode", s.voiceMode)
             .apply()
     }
 }

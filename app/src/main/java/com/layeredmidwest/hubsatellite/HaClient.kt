@@ -23,7 +23,7 @@ class HaClient(
     private val settings: Settings,
     private val onConnection: (Boolean, String?) -> Unit,
     private val onPipelineEvent: (runId: Int, type: String, data: JSONObject) -> Unit,
-) {
+) : VoiceLink {
     private val http = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -34,6 +34,7 @@ class HaClient(
     @Volatile var connected = false
         private set
     @Volatile private var closed = false
+    override val ready: Boolean get() = connected
 
     fun connect() {
         if (closed || !settings.isConfigured) return
@@ -93,7 +94,7 @@ class HaClient(
     }
 
     /** Starts an Assist pipeline from speech-to-text through text-to-speech. Returns the run id, or -1. */
-    fun startPipeline(conversationId: String?): Int {
+    override fun startPipeline(conversationId: String?, wakeWordPhrase: String?): Int {
         val socket = ws
         if (!connected || socket == null) return -1
         val id = nextId.getAndIncrement()
@@ -109,14 +110,14 @@ class HaClient(
     }
 
     /** Audio is sent as binary frames: 1 byte handler id + 16-bit little-endian PCM. */
-    fun sendAudio(handlerId: Int, pcm: ShortArray) {
+    override fun sendAudio(handlerId: Int, pcm: ShortArray) {
         val buf = ByteBuffer.allocate(1 + pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(handlerId.toByte())
         for (s in pcm) buf.putShort(s)
         ws?.send(buf.array().toByteString())
     }
 
-    fun endAudio(handlerId: Int) {
+    override fun endAudio(handlerId: Int) {
         ws?.send(ByteString.of(handlerId.toByte()))
     }
 

@@ -16,6 +16,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // The S10e is arm64; skipping the other ABIs cuts onnxruntime out of most of the APK.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {

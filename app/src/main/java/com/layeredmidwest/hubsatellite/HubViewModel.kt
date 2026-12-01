@@ -79,6 +79,14 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var ttsPlaying = false
     private var lastWake = 0L
     private var listenTimeout: Runnable? = null
+    // If HA goes quiet mid-run (dropped socket, stuck agent) we'd sit in THINKING with the
+    // wake word off until someone taps. Each pipeline event pushes this back.
+    private val watchdog = Runnable {
+        if (phase != Phase.IDLE && !ttsPlaying) {
+            continueConversation = false
+            showError("Home Assistant didn't respond")
+        }
+    }
     private var finishJob: Job? = null
 
     init { applySettings(store.load()) }
@@ -112,7 +120,15 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         if (!s.isConfigured) return
         ha = HaClient(
             s,
-            onConnection = { ok, err -> _state.update { it.copy(connected = ok, connectionError = err) } },
+            onConnection = { ok, err ->
+                _state.update { it.copy(connected = ok, connectionError = err) }
+                if (!ok) main.post {
+                    if (phase != Phase.IDLE && phase != Phase.RESPONDING) {
+                        continueConversation = false
+                        showError("Lost connection to Home Assistant")
+                    }
+                }
+            },
             onPipelineEvent = { id, type, data -> main.post { onPipelineEvent(id, type, data) } },
         ).also { it.connect() }
 
@@ -217,6 +233,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(voice = VoiceState(Phase.LISTENING)) }
         runId = client.startPipeline(conversationId)
         if (runId < 0) { showError("Couldn't start Assist"); return }
+        kickWatchdog()
         // Safety net in case HA never detects the end of speech
         listenTimeout = Runnable { stopStreaming() }.also { main.postDelayed(it, 15_000) }
     }
@@ -233,6 +250,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onPipelineEvent(id: Int, type: String, data: JSONObject) {
         if (id != runId) return
+        kickWatchdog()
         when (type) {
             "run-start" -> {
                 val h = data.optJSONObject("runner_data")?.optInt("stt_binary_handler_id", -1) ?: -1
@@ -298,7 +316,13 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun kickWatchdog() {
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, 60_000)
+    }
+
     private fun finish(delayMs: Long) {
+        main.removeCallbacks(watchdog)
         finishJob?.cancel()
         finishJob = viewModelScope.launch {
             if (continueConversation) {
@@ -332,6 +356,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        main.removeCallbacksAndMessages(null)
         mic.stop()
         ha?.close()
         player?.release()

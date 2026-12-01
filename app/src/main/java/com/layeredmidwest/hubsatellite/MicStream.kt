@@ -16,16 +16,30 @@ class MicStream(private val onChunk: (ShortArray) -> Unit) {
         if (running) return
         running = true
         thread = Thread({
-            val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = AudioRecord(
+            // Reopen the mic if it dies (e.g. the audio server restarts); otherwise a kiosk goes deaf for good.
+            while (running) {
+                runRecorder()
+                if (running) try { Thread.sleep(1000) } catch (_: InterruptedException) { }
+            }
+        }, "mic").apply { priority = Thread.MAX_PRIORITY; start() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun runRecorder() {
+        val minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = try {
+            AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf, WakeWordDetector.CHUNK * 2 * 4),
             )
+        } catch (e: Exception) {
+            Log.e("MicStream", "AudioRecord create failed", e); return
+        }
+        try {
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 Log.e("MicStream", "AudioRecord failed to initialize")
-                running = false
-                return@Thread
+                return
             }
             rec.startRecording()
             val chunk = ShortArray(WakeWordDetector.CHUNK)
@@ -33,16 +47,17 @@ class MicStream(private val onChunk: (ShortArray) -> Unit) {
                 var filled = 0
                 while (filled < chunk.size && running) {
                     val n = rec.read(chunk, filled, chunk.size - filled)
-                    if (n < 0) { running = false; break }
+                    if (n < 0) { Log.e("MicStream", "read error $n, reopening"); return }
                     filled += n
                 }
                 if (filled == chunk.size) {
                     try { onChunk(chunk.copyOf()) } catch (e: Exception) { Log.e("MicStream", "chunk error", e) }
                 }
             }
-            rec.stop()
+        } finally {
+            try { rec.stop() } catch (_: Exception) { }
             rec.release()
-        }, "mic").apply { priority = Thread.MAX_PRIORITY; start() }
+        }
     }
 
     fun stop() {

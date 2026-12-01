@@ -46,13 +46,16 @@ class HaClient(
             onConnection(false, "Bad Home Assistant URL"); return
         }
         ws = http.newWebSocket(req, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
+            // A replaced client must not report on the new one's behalf (applySettings closes the old one).
+            override fun onMessage(webSocket: WebSocket, text: String) { if (!closed) handle(text) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (closed) return
                 connected = false
                 onConnection(false, t.message ?: "Connection failed")
                 scheduleReconnect()
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (closed) return
                 connected = false
                 onConnection(false, "Disconnected")
                 scheduleReconnect()

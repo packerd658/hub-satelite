@@ -15,7 +15,14 @@ data class Settings(
     val immichAlbumId: String = "",
 ) {
     val isConfigured get() = haUrl.isNotBlank() && haToken.isNotBlank()
-    val baseUrl get() = haUrl.trim().trimEnd('/')
+    /** Accepts a bare "192.168.1.50" or "homeassistant.local" and assumes http on HA's default port. */
+    val baseUrl get() = haUrl.trim().trimEnd('/').let { u ->
+        when {
+            u.isEmpty() || u.contains("://") -> u
+            u.substringAfterLast(']').contains(':') -> "http://$u"
+            else -> "http://$u:8123"
+        }
+    }
     val immichBase get() = immichUrl.trim().trimEnd('/')
     val hasImmich get() = immichUrl.isNotBlank() && immichKey.isNotBlank() && immichAlbumId.isNotBlank()
 

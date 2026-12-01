@@ -12,6 +12,8 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Anything that can run an Assist pipeline for the hub: the HA websocket, or HA connected to us over ESPHome. */
@@ -80,6 +82,9 @@ class EspHomeServer(
     private var serverThread: Thread? = null
     @Volatile private var client: Connection? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
+    // All socket writes happen here, in order: Android forbids network I/O on the main thread,
+    // and the view model calls us from it (start, abort, announce finished).
+    private val writer: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "esphome-write").apply { isDaemon = true } }
 
     override val ready: Boolean get() = client?.subscribed == true
 
@@ -111,6 +116,7 @@ class EspHomeServer(
 
     fun stop() {
         running = false
+        writer.shutdown()
         unregisterMdns()
         client?.close()
         client = null
@@ -153,13 +159,13 @@ class EspHomeServer(
         val id = runIds.incrementAndGet()
         currentRun = id
         val settings = Pb.Writer().float(3, 1f) // volume_multiplier = 1.0
-        val ok = c.send(VA_REQUEST, Pb.Writer()
+        c.send(VA_REQUEST, Pb.Writer()
             .bool(1, true)
             .string(2, conversationId)
             .uint(3, 0) // flags: we detect the wake word ourselves and let HA do VAD
             .message(4, settings)
             .string(5, wakeWordPhrase))
-        return if (ok) id else -1
+        return id
     }
 
     override fun sendAudio(handlerId: Int, pcm: ShortArray) {
@@ -202,21 +208,27 @@ class EspHomeServer(
             try { socket.close() } catch (_: Exception) { }
         }
 
-        fun send(type: Int, msg: Pb.Writer): Boolean {
+        /** Queues a message; a failed write drops the connection (HA reconnects) and ends any run in progress. */
+        fun send(type: Int, msg: Pb.Writer) {
             val payload = msg.toByteArray()
             val frame = Pb.Writer()
             frame.raw(0)
             frame.varint(payload.size.toLong())
             frame.varint(type.toLong())
             frame.rawBytes(payload)
-            return try {
-                synchronized(out) { out.write(frame.toByteArray()); out.flush() }
-                true
-            } catch (e: Exception) {
-                Log.w(TAG, "send $type failed: ${e.message}")
-                close()
-                false
-            }
+            val bytes = frame.toByteArray()
+            try {
+                writer.execute {
+                    if (socket.isClosed) return@execute
+                    try {
+                        out.write(bytes); out.flush()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "send $type failed: ${e.message}")
+                        close()
+                        if (currentRun != -1) emit("error", JSONObject().put("code", "connection").put("message", "Lost connection to Home Assistant"))
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) { }
         }
 
         private fun readLoop() {
@@ -250,7 +262,11 @@ class EspHomeServer(
                     .string(3, "Hub Satellite")
                     .string(4, identity.name))
                 AUTH_REQ -> send(AUTH_RESP, Pb.Writer()) // invalid_password = false
-                DISCONNECT_REQ -> { send(DISCONNECT_RESP, Pb.Writer()); close() }
+                DISCONNECT_REQ -> {
+                    send(DISCONNECT_RESP, Pb.Writer())
+                    // close after the queued response has gone out
+                    try { writer.execute { close() } } catch (_: java.util.concurrent.RejectedExecutionException) { close() }
+                }
                 PING_REQ -> send(PING_RESP, Pb.Writer())
                 DEVICE_INFO_REQ -> send(DEVICE_INFO_RESP, Pb.Writer()
                     .string(2, identity.name)

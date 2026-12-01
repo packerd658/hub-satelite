@@ -152,16 +152,53 @@ class HaClient(
         }
     }
 
-    /** Image asset ids from an Immich album. */
+    /**
+     * Image asset ids from an Immich album. Newer Immich no longer lists assets in
+     * GET /albums/{id}, so search by album first and fall back to the album response.
+     * Throws with a readable message when Immich refuses.
+     */
     fun getImmichAlbum(): List<String> {
+        val base = settings.immichBase
+        val ids = ArrayList<String>()
+        var page = 1
+        var searchFailed: String? = null
+        while (page <= 20) {
+            val body = JSONObject()
+                .put("albumIds", JSONArray().put(settings.immichAlbumId))
+                .put("type", "IMAGE")
+                .put("size", 250)
+                .put("page", page)
+                .toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$base/api/search/metadata")
+                .header("x-api-key", settings.immichKey)
+                .header("Accept", "application/json")
+                .post(body)
+                .build()
+            val next = http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) { searchFailed = "HTTP ${r.code}"; return@use null }
+                val assets = JSONObject(r.body!!.string()).optJSONObject("assets") ?: return@use null
+                val items = assets.optJSONArray("items") ?: JSONArray()
+                for (k in 0 until items.length()) items.getJSONObject(k).optString("id").takeIf { it.isNotBlank() }?.let(ids::add)
+                if (assets.isNull("nextPage")) null else assets.optString("nextPage").toIntOrNull()
+            } ?: break
+            page = next
+        }
+        if (ids.isNotEmpty()) return ids
+
         val req = Request.Builder()
-            .url("${settings.immichBase}/api/albums/${settings.immichAlbumId}")
+            .url("$base/api/albums/${settings.immichAlbumId}")
             .header("x-api-key", settings.immichKey)
             .header("Accept", "application/json")
             .build()
         return http.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) return emptyList()
-            val assets = JSONObject(r.body!!.string()).optJSONArray("assets") ?: return emptyList()
+            when (r.code) {
+                401 -> throw java.io.IOException("Immich rejected the API key")
+                403 -> throw java.io.IOException("Immich API key lacks album/asset permissions")
+                400, 404 -> throw java.io.IOException("Immich album not found")
+            }
+            if (!r.isSuccessful) throw java.io.IOException("Immich error ${r.code}" + (searchFailed?.let { " (search $it)" } ?: ""))
+            val assets = JSONObject(r.body!!.string()).optJSONArray("assets") ?: JSONArray()
             (0 until assets.length()).mapNotNull { i ->
                 val a = assets.getJSONObject(i)
                 if (a.optString("type") == "IMAGE") a.optString("id") else null

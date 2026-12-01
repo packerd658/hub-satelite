@@ -206,6 +206,7 @@ private fun StatusChip(state: HubState, modifier: Modifier) {
         !state.settings.isConfigured -> HubColors.Amber to "Long-press to set up"
         !state.micReady -> HubColors.Error to "Microphone permission needed"
         !state.connected -> HubColors.Error to (state.connectionError ?: "Connecting…")
+        state.photoError != null -> HubColors.Amber to state.photoError
         else -> return
     }
     Row(

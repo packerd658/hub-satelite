@@ -46,6 +46,7 @@ data class HubState(
     val voice: VoiceState = VoiceState(),
     val weather: WeatherState? = null,
     val photos: List<String> = emptyList(),
+    val photoError: String? = null,
     val wakeWordLabel: String = "",
     val micReady: Boolean = false,
 )
@@ -100,7 +101,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         ha?.close()
         bgJobs.forEach { it.cancel() }
         bgJobs.clear()
-        _state.update { it.copy(settings = s, connected = false, connectionError = null, photos = emptyList(), weather = null) }
+        _state.update { it.copy(settings = s, connected = false, connectionError = null, photos = emptyList(), photoError = null, weather = null) }
 
         viewModelScope.launch(Dispatchers.Default) {
             synchronized(detectorLock) {
@@ -137,11 +138,22 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (s.hasImmich) bgJobs += viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
-                try {
+                val ok = try {
                     val ids = ha?.getImmichAlbum().orEmpty().shuffled()
-                    _state.update { st -> st.copy(photos = ids.map { "${s.immichBase}/api/assets/$it/thumbnail?size=preview" }) }
-                } catch (e: Exception) { Log.w("Hub", "immich", e) }
-                delay(30 * 60_000L)
+                    _state.update { st ->
+                        st.copy(
+                            photos = ids.map { "${s.immichBase}/api/assets/$it/thumbnail?size=preview" },
+                            photoError = if (ids.isEmpty()) "Immich album has no photos" else null,
+                        )
+                    }
+                    ids.isNotEmpty()
+                } catch (e: Exception) {
+                    Log.w("Hub", "immich", e)
+                    _state.update { it.copy(photoError = e.message ?: "Can't reach Immich") }
+                    false
+                }
+                // Retry soon after a failure, otherwise refresh the album every 30 minutes
+                delay(if (ok) 30 * 60_000L else 60_000L)
             }
         }
     }

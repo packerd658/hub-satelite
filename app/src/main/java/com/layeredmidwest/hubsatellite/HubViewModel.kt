@@ -47,6 +47,8 @@ data class HubState(
     val weather: WeatherState? = null,
     val photos: List<String> = emptyList(),
     val photoError: String? = null,
+    /** froggy-weather-card scene base URL (without suffix), when the froggy background is on. */
+    val froggy: String? = null,
     val wakeWordLabel: String = "",
     val micReady: Boolean = false,
 )
@@ -101,7 +103,7 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         ha?.close()
         bgJobs.forEach { it.cancel() }
         bgJobs.clear()
-        _state.update { it.copy(settings = s, connected = false, connectionError = null, photos = emptyList(), photoError = null, weather = null) }
+        _state.update { it.copy(settings = s, connected = false, connectionError = null, photos = emptyList(), photoError = null, froggy = null, weather = null) }
 
         viewModelScope.launch(Dispatchers.Default) {
             synchronized(detectorLock) {
@@ -136,7 +138,20 @@ class HubViewModel(app: Application) : AndroidViewModel(app) {
         if (s.weatherEntity.isNotBlank()) bgJobs += viewModelScope.launch(Dispatchers.IO) {
             while (isActive) { refreshWeather(s); delay(10 * 60_000L) }
         }
-        if (s.hasImmich) bgJobs += viewModelScope.launch(Dispatchers.IO) {
+        if (s.useFroggy) bgJobs += viewModelScope.launch(Dispatchers.IO) {
+            var scene: String? = null
+            var key: String? = null
+            while (isActive) {
+                val sun = try { ha?.getState("sun.sun") } catch (e: Exception) { null }
+                val part = Froggy.dayPart(sun)
+                val cond = Froggy.condition(_state.value.weather?.condition.orEmpty())
+                // Like the card, only re-roll a random scene when the time of day or weather changes
+                if (key != "${part}_$cond") { key = "${part}_$cond"; scene = Froggy.sceneFor(s.froggyScene, null) }
+                _state.update { it.copy(froggy = "${s.froggyBase}/${scene}_${part}_$cond") }
+                delay(60_000L)
+            }
+        }
+        if (!s.useFroggy && s.hasImmich) bgJobs += viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
                 val ok = try {
                     val ids = ha?.getImmichAlbum().orEmpty().shuffled()

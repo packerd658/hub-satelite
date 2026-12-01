@@ -13,6 +13,9 @@ data class Settings(
     val immichUrl: String = "",
     val immichKey: String = "",
     val immichAlbumId: String = "",
+    val background: String = "photos",          // "photos" (Immich, else gradient) or "froggy"
+    val froggyScene: String = "random",         // fields, hill, mushroom or random
+    val froggyPath: String = "/hacsfiles/froggy-weather-card",
 ) {
     val isConfigured get() = haUrl.isNotBlank() && haToken.isNotBlank()
     /** Accepts a bare "192.168.1.50" or "homeassistant.local" and assumes http on HA's default port. */
@@ -24,6 +27,9 @@ data class Settings(
         }
     }
     val immichBase get() = immichUrl.trim().trimEnd('/')
+    val useFroggy get() = background == "froggy" && isConfigured
+    /** Where HA serves the froggy-weather-card files (HACS or /local install). */
+    val froggyBase get() = froggyPath.trim().trimEnd('/').let { if (it.contains("://")) it else baseUrl + "/" + it.trimStart('/') }
     val hasImmich get() = immichUrl.isNotBlank() && immichKey.isNotBlank() && immichAlbumId.isNotBlank()
 
     companion object {
@@ -33,6 +39,7 @@ data class Settings(
             "hey_mycroft" to "Hey Mycroft",
             "hey_rhasspy" to "Hey Rhasspy",
         )
+        val FROGGY_SCENES = linkedMapOf("random" to "Random", "fields" to "Fields", "hill" to "Hill", "mushroom" to "Mushroom")
     }
 }
 
@@ -50,6 +57,9 @@ class SettingsStore(context: Context) {
         immichUrl = prefs.getString("immichUrl", "") ?: "",
         immichKey = prefs.getString("immichKey", "") ?: "",
         immichAlbumId = prefs.getString("immichAlbumId", "") ?: "",
+        background = prefs.getString("background", "photos") ?: "photos",
+        froggyScene = prefs.getString("froggyScene", "random") ?: "random",
+        froggyPath = prefs.getString("froggyPath", "/hacsfiles/froggy-weather-card") ?: "/hacsfiles/froggy-weather-card",
     )
 
     fun save(s: Settings) {
@@ -64,6 +74,9 @@ class SettingsStore(context: Context) {
             .putString("immichUrl", s.immichUrl.trim())
             .putString("immichKey", s.immichKey.trim())
             .putString("immichAlbumId", s.immichAlbumId.trim())
+            .putString("background", s.background)
+            .putString("froggyScene", s.froggyScene)
+            .putString("froggyPath", s.froggyPath.trim())
             .apply()
     }
 }

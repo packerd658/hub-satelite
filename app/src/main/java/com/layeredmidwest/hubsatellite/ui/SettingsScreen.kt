@@ -80,6 +80,24 @@ fun SettingsScreen(initial: Settings, onSave: (Settings) -> Unit, onCancel: () -
             Switch(checked = s.use24h, onCheckedChange = { s = s.copy(use24h = it) })
         }
 
+        Section("Background")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(selected = s.background != "froggy", onClick = { s = s.copy(background = "photos") }, label = { Text("Photos / gradient") })
+            FilterChip(selected = s.background == "froggy", onClick = { s = s.copy(background = "froggy") }, label = { Text("Froggy weather") })
+        }
+        if (s.background == "froggy") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Settings.FROGGY_SCENES.forEach { (id, label) ->
+                    FilterChip(selected = s.froggyScene == id, onClick = { s = s.copy(froggyScene = id) }, label = { Text(label) })
+                }
+            }
+            Field("froggy-weather-card path on HA", s.froggyPath, KeyboardType.Uri) { s = s.copy(froggyPath = it) }
+            Text(
+                "Install froggy-weather-card in HA (HACS). Use /local/froggy-weather-card for a manual install.",
+                color = HubColors.TextDim, fontSize = 14.sp,
+            )
+        }
+
         Section("Photo frame (optional, Immich)")
         Field("Immich URL (e.g. http://192.168.1.20:2283)", s.immichUrl, KeyboardType.Uri) { s = s.copy(immichUrl = it) }
         Field("Immich API key", s.immichKey, secret = true) { s = s.copy(immichKey = it) }

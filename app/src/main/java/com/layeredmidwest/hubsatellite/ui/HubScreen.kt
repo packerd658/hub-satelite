@@ -37,7 +37,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -56,6 +58,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.layeredmidwest.hubsatellite.HubState
@@ -102,6 +113,7 @@ fun HubScreen(state: HubState, onTap: () -> Unit, onLongPress: () -> Unit) {
 
 @Composable
 private fun Background(state: HubState) {
+    state.froggy?.let { FroggyBackground(it, state.settings.haToken); return }
     if (state.photos.isEmpty()) {
         GradientBackground()
         return
@@ -123,6 +135,57 @@ private fun Background(state: HubState) {
             modifier = Modifier.fillMaxSize(),
         )
     }
+}
+
+/**
+ * froggy-weather-card scene served by HA: loops "{name}_landscape.webm", cropped to fill the screen.
+ * If the video can't play, shows the card's still background + frog instead.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun FroggyBackground(name: String, token: String) {
+    val context = LocalContext.current
+    var failed by remember(name) { mutableStateOf(false) }
+    GradientBackground()
+    if (failed) {
+        val auth = "Bearer $token"
+        listOf("bg", "frog").forEach { part ->
+            AsyncImage(
+                model = ImageRequest.Builder(context).data("${name}_$part.webp").addHeader("Authorization", auth).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+    val player = remember(name) {
+        val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .build().apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) { failed = true }
+                })
+                setMediaItem(MediaItem.fromUri("${name}_landscape.webm"))
+                prepare()
+                playWhenReady = true
+            }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            }
+        },
+        update = { it.player = player },
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 @Composable

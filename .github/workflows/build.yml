@@ -14,7 +14,19 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::SIGNING_KEYSTORE_B64 not set; using a throwaway debug key (APK won't update over older installs)"
+          fi
       - run: chmod +x gradlew && ./gradlew assembleRelease --stacktrace
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
       - run: cp app/build/outputs/apk/release/app-release.apk HubSatellite.apk
       - uses: actions/upload-artifact@v4
         with:

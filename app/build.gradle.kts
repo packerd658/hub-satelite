@@ -20,10 +20,21 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // CI writes the keystore from the SIGNING_KEYSTORE_B64 secret. Every build must use the same key,
+    // or Android refuses to update the installed app. Without it we fall back to the (per-machine) debug key.
+    val releaseKeystore = System.getenv("SIGNING_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKeystore != null) create("release") {
+            storeFile = releaseKeystore
+            storePassword = System.getenv("SIGNING_PASSWORD")
+            keyAlias = System.getenv("SIGNING_ALIAS") ?: "hub"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

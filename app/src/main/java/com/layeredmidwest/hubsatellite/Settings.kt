@@ -17,6 +17,7 @@ data class Settings(
     val froggyScene: String = "random",         // fields, hill, mushroom or random
     val froggyPath: String = "/hacsfiles/froggy-weather-card",
     val voiceMode: String = "direct",           // "direct" (HA websocket) or "esphome" (HA adds the hub as a device)
+    val screensaverMinutes: Int = 10,           // idle time before the drifting clock; 0 = off
 ) {
     val isConfigured get() = haUrl.isNotBlank() && haToken.isNotBlank()
     /** Accepts a bare "192.168.1.50" or "homeassistant.local" and assumes http on HA's default port. */
@@ -42,6 +43,7 @@ data class Settings(
             "hey_rhasspy" to "Hey Rhasspy",
         )
         val FROGGY_SCENES = linkedMapOf("random" to "Random", "fields" to "Fields", "hill" to "Hill", "mushroom" to "Mushroom")
+        val SCREENSAVER_MINUTES = linkedMapOf(0 to "Off", 1 to "1 min", 5 to "5 min", 10 to "10 min", 30 to "30 min")
     }
 }
 
@@ -63,6 +65,7 @@ class SettingsStore(context: Context) {
         froggyScene = prefs.getString("froggyScene", "random") ?: "random",
         froggyPath = prefs.getString("froggyPath", "/hacsfiles/froggy-weather-card") ?: "/hacsfiles/froggy-weather-card",
         voiceMode = prefs.getString("voiceMode", "direct") ?: "direct",
+        screensaverMinutes = prefs.getInt("screensaverMinutes", 10),
     )
 
     /** Stable made-up MAC for the ESPHome device (HA uses it as the device's unique id). */
@@ -91,6 +94,7 @@ class SettingsStore(context: Context) {
             .putString("froggyScene", s.froggyScene)
             .putString("froggyPath", s.froggyPath.trim())
             .putString("voiceMode", s.voiceMode)
+            .putInt("screensaverMinutes", s.screensaverMinutes)
             .apply()
     }
 }

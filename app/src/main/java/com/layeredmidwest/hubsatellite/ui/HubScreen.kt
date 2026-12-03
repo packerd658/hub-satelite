@@ -79,24 +79,34 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 fun HubScreen(state: HubState, onTap: () -> Unit, onLongPress: () -> Unit) {
+    val idle = state.voice.phase == Phase.IDLE
+    val saverMinutes = state.settings.screensaverMinutes
+    var idleTooLong by remember { mutableStateOf(false) }
+    var wakeTaps by remember { mutableIntStateOf(0) }
+    LaunchedEffect(idle, saverMinutes, wakeTaps) {
+        idleTooLong = false
+        if (idle && saverMinutes > 0) {
+            delay(saverMinutes * 60_000L)
+            idleTooLong = true
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }) }
+            .pointerInput(Unit) { 
+                detectTapGestures(
+                    // The first tap only wakes the screen; it doesn't start Assist
+                    onTap = { if (idleTooLong) wakeTaps++ else onTap() },
+                    onLongPress = { onLongPress() },
+                )
+            }
     ) {
-        Background(state)
-
-        // Soft scrim so text stays readable over photos
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.7f))
-            )
-        )
-
-        AmbientInfo(state, Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 32.dp))
-
-        StatusChip(state, Modifier.align(Alignment.TopEnd).padding(20.dp))
+        // The background isn't composed under the screensaver, so photos and video stop too
+        Crossfade(targetState = idle && idleTooLong, animationSpec = tween(800), label = "saver") { saver ->
+            if (saver) Screensaver(state) else AmbientScreen(state)
+        }
 
         AnimatedVisibility(
             visible = state.voice.phase != Phase.IDLE,
@@ -109,6 +119,24 @@ fun HubScreen(state: HubState, onTap: () -> Unit, onLongPress: () -> Unit) {
     }
 }
 
+@Composable
+private fun AmbientScreen(state: HubState) {
+    Box(Modifier.fillMaxSize()) {
+        Background(state)
+
+        // Soft scrim so text stays readable over photos
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.7f))
+            )
+        )
+
+        AmbientInfo(state, Modifier.align(Alignment.BottomStart).padding(start = 40.dp, bottom = 32.dp))
+
+        StatusChip(state, Modifier.align(Alignment.TopEnd).padding(20.dp))
+    }
+}
+
 // ---------------- Background ----------------
 
 @Composable
@@ -118,7 +146,8 @@ private fun Background(state: HubState) {
         GradientBackground()
         return
     }
-    var index by remember(state.photos) { mutableIntStateOf(0) }
+    // Random start, or every return from the screensaver would show the same photo
+    var index by remember(state.photos) { mutableIntStateOf(state.photos.indices.random()) }
     LaunchedEffect(state.photos) {
         while (true) {
             delay(30_000)
@@ -202,13 +231,16 @@ private fun GradientBackground() {
 // ---------------- Clock + weather ----------------
 
 @Composable
+internal fun rememberNow() = produceState(LocalDateTime.now()) {
+    while (true) { value = LocalDateTime.now(); delay(1000) }
+}
+
+internal fun clockFormat(use24h: Boolean): DateTimeFormatter = DateTimeFormatter.ofPattern(if (use24h) "HH:mm" else "h:mm")
+
+@Composable
 private fun AmbientInfo(state: HubState, modifier: Modifier) {
-    val now by produceState(LocalDateTime.now()) {
-        while (true) { value = LocalDateTime.now(); delay(1000) }
-    }
-    val timeFmt = remember(state.settings.use24h) {
-        DateTimeFormatter.ofPattern(if (state.settings.use24h) "HH:mm" else "h:mm")
-    }
+    val now by rememberNow()
+    val timeFmt = remember(state.settings.use24h) { clockFormat(state.settings.use24h) }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEEE, MMMM d") }
 
     Row(modifier, verticalAlignment = Alignment.Bottom) {
@@ -226,7 +258,7 @@ private fun AmbientInfo(state: HubState, modifier: Modifier) {
 }
 
 @Composable
-private fun WeatherBlock(w: WeatherState) {
+internal fun WeatherBlock(w: WeatherState) {
     Column(Modifier.padding(bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(weatherEmoji(w.condition), fontSize = 44.sp)
@@ -264,7 +296,7 @@ private fun prettyCondition(c: String) = when (c) {
 }
 
 @Composable
-private fun StatusChip(state: HubState, modifier: Modifier) {
+internal fun StatusChip(state: HubState, modifier: Modifier) {
     val (dot, label) = when {
         !state.settings.isConfigured -> HubColors.Amber to "Long-press to set up"
         !state.micReady -> HubColors.Error to "Microphone permission needed"

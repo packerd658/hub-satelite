@@ -93,6 +93,18 @@ fun SettingsScreen(initial: Settings, onSave: (Settings) -> Unit, onCancel: () -
             Switch(checked = s.use24h, onCheckedChange = { s = s.copy(use24h = it) })
         }
 
+        Section("Screensaver")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Settings.SCREENSAVER_MINUTES.forEach { (min, label) ->
+                FilterChip(selected = s.screensaverMinutes == min, onClick = { s = s.copy(screensaverMinutes = min) }, label = { Text(label) })
+            }
+        }
+        Text(
+            "After this long idle, shows a dim clock and weather that drift around a black screen. " +
+                "The wake word still works; a tap brings the normal screen back.",
+            color = HubColors.TextDim, fontSize = 14.sp,
+        )
+
         Section("Background")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilterChip(selected = s.background != "froggy", onClick = { s = s.copy(background = "photos") }, label = { Text("Photos / gradient") })
